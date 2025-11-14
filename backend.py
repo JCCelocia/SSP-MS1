@@ -4,8 +4,47 @@ import html
 import secrets
 import string
 import hashlib
+import logging
 from datetime import datetime
 from typing import Dict, List, Any, Tuple, Optional
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
+
+# Optional KDF libraries
+try:
+    from argon2 import PasswordHasher as Argon2Hasher
+    from argon2.exceptions import HashingError
+    ARGON2_AVAILABLE = True
+except ImportError:
+    ARGON2_AVAILABLE = False
+    logger.info("argon2-cffi not available - Argon2 hashing disabled")
+
+try:
+    import bcrypt
+    BCRYPT_AVAILABLE = True
+except ImportError:
+    BCRYPT_AVAILABLE = False
+    logger.info("bcrypt not available - bcrypt hashing disabled")
+
+
+def get_available_kdf_methods() -> Dict[str, str]:
+    """Get available KDF methods with descriptions"""
+    methods = {
+        'pbkdf2': 'PBKDF2-HMAC-SHA256 (NIST recommended)'
+    }
+    
+    if ARGON2_AVAILABLE:
+        methods['argon2'] = 'Argon2id (Modern, memory-hard)'
+    
+    if BCRYPT_AVAILABLE:
+        methods['bcrypt'] = 'bcrypt (Well-established)'
+    
+    return methods
 
 
 class PasswordStrengthAnalyzer:
@@ -210,50 +249,238 @@ class PasswordGenerator:
 
 
 class PasswordHasher:
-    """Backend class for password hashing operations"""
+    """
+    Password hashing with multiple KDF support.
+    Enhanced with configurable PBKDF2 iterations (default 310,000).
+    """
     
-    DEFAULT_PBKDF2_ITERATIONS = 100_000
+    NIST_RECOMMENDED_ITERATIONS = 310_000  # NIST 2023 guidance
     SALT_LENGTH = 16
     
-    @staticmethod
-    def sha256_hash(password: str) -> str:
-        """Generate SHA-256 hash"""
-        return hashlib.sha256(password.encode('utf-8')).hexdigest()
+    @classmethod
+    def hash_passwords(cls, passwords: List[str], 
+                      method: str = 'pbkdf2',
+                      iterations: Optional[int] = None,
+                      salt: Optional[bytes] = None) -> Dict[str, Any]:
+        """
+        Hash multiple passwords separately.
+        Each password gets its own hash with unique salt.
+        
+        Args:
+            passwords: List of passwords to hash
+            method: KDF method ('pbkdf2', 'argon2', 'bcrypt')
+            iterations: PBKDF2 iterations (default 310,000)
+            salt: Optional salt (generated if None)
+        
+        Returns:
+            Dict with results list containing hash info for each password
+        """
+        if iterations is None:
+            iterations = cls.NIST_RECOMMENDED_ITERATIONS
+        
+        # Log warning if iterations below threshold
+        if method == 'pbkdf2' and iterations < cls.NIST_RECOMMENDED_ITERATIONS:
+            logger.warning(
+                f"PBKDF2 iterations ({iterations}) below NIST 2023 recommended "
+                f"({cls.NIST_RECOMMENDED_ITERATIONS})"
+            )
+        
+        results = []
+        
+        for password in passwords:
+            if method == 'pbkdf2':
+                result = cls._hash_pbkdf2(password, iterations, salt)
+            elif method == 'argon2':
+                result = cls._hash_argon2(password)
+            elif method == 'bcrypt':
+                result = cls._hash_bcrypt(password)
+            else:
+                raise ValueError(f"Unknown KDF method: {method}")
+            
+            results.append(result)
+        
+        return {
+            'method': method,
+            'iterations': iterations if method == 'pbkdf2' else None,
+            'results': results
+        }
     
     @classmethod
-    def pbkdf2_hash(cls, password: str, iterations: int = None) -> Dict[str, str]:
-        """Generate PBKDF2-HMAC-SHA256 hash with salt"""
-        if iterations is None:
-            iterations = cls.DEFAULT_PBKDF2_ITERATIONS
-            
-        salt = os.urandom(cls.SALT_LENGTH)
+    def _hash_pbkdf2(cls, password: str, iterations: int, salt: Optional[bytes] = None) -> Dict[str, Any]:
+        """Hash using PBKDF2-HMAC-SHA256"""
+        if salt is None:
+            salt = os.urandom(cls.SALT_LENGTH)
+        
         dk = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt, iterations)
         
         return {
+            'kdf': 'pbkdf2',
             'hash': dk.hex(),
             'salt': salt.hex(),
-            'iterations': str(iterations),
-            'full_hash': f"pbkdf2_sha256${iterations}${salt.hex()}${dk.hex()}"
+            'iterations': iterations,
+            'algorithm': 'sha256'
         }
     
     @classmethod
-    def hash_password(cls, password: str) -> Dict[str, str]:
-        """Generate multiple hash types for a password"""
+    def _hash_argon2(cls, password: str) -> Dict[str, Any]:
+        """Hash using Argon2 (if available)"""
+        if not ARGON2_AVAILABLE:
+            raise RuntimeError("Argon2 library not available. Install with: pip install argon2-cffi")
+        
+        hasher = Argon2Hasher()
+        hash_str = hasher.hash(password)
+        
         return {
-            'sha256': cls.sha256_hash(password),
-            'pbkdf2': cls.pbkdf2_hash(password)
+            'kdf': 'argon2',
+            'hash': hash_str,
+            'algorithm': 'argon2id'
         }
+    
+    @classmethod
+    def _hash_bcrypt(cls, password: str) -> Dict[str, Any]:
+        """Hash using bcrypt (if available)"""
+        if not BCRYPT_AVAILABLE:
+            raise RuntimeError("bcrypt library not available. Install with: pip install bcrypt")
+        
+        salt = bcrypt.gensalt()
+        hash_bytes = bcrypt.hashpw(password.encode('utf-8'), salt)
+        
+        return {
+            'kdf': 'bcrypt',
+            'hash': hash_bytes.decode('utf-8'),
+            'algorithm': 'bcrypt'
+        }
+
+
+def generate_and_hash_passwords(count: int = 5, 
+                                length: int = 12,
+                                method: str = 'pbkdf2',
+                                iterations: Optional[int] = None,
+                                include_uppercase: bool = True,
+                                include_lowercase: bool = True,
+                                include_digits: bool = True,
+                                include_special: bool = True,
+                                exclude_ambiguous: bool = False) -> Dict[str, Any]:
+    """
+    Generate multiple random passwords and hash each one using the specified KDF.
+    
+    Args:
+        count: Number of passwords to generate (1-50)
+        length: Length of each password
+        method: KDF method ('pbkdf2', 'argon2', 'bcrypt')
+        iterations: PBKDF2 iterations (default 310,000)
+        include_uppercase: Include uppercase letters
+        include_lowercase: Include lowercase letters
+        include_digits: Include digits
+        include_special: Include special characters
+        exclude_ambiguous: Exclude ambiguous characters
+    
+    Returns:
+        Dict with:
+            - method: KDF method used
+            - iterations: Iterations (for PBKDF2)
+            - results: List of dicts with password, salt, KDF, iterations, hash
+    """
+    if count < 1 or count > 50:
+        raise ValueError("Password count must be between 1 and 50")
+    
+    if iterations is None:
+        iterations = PasswordHasher.NIST_RECOMMENDED_ITERATIONS
+    
+    # Generate passwords
+    generator = PasswordGenerator()
+    passwords = []
+    for _ in range(count):
+        pwd = generator.generate_password(
+            length=length,
+            include_uppercase=include_uppercase,
+            include_lowercase=include_lowercase,
+            include_digits=include_digits,
+            include_special=include_special,
+            exclude_ambiguous=exclude_ambiguous
+        )
+        passwords.append(pwd)
+    
+    # Hash each password separately with unique salt
+    hasher = PasswordHasher()
+    results = []
+    
+    for password in passwords:
+        if method == 'pbkdf2':
+            # Generate unique salt for each password
+            salt = os.urandom(PasswordHasher.SALT_LENGTH)
+            result = hasher._hash_pbkdf2(password, iterations, salt)
+            result['password'] = password  # Add original password to result
+        elif method == 'argon2':
+            result = hasher._hash_argon2(password)
+            result['password'] = password
+        elif method == 'bcrypt':
+            result = hasher._hash_bcrypt(password)
+            result['password'] = password
+        else:
+            raise ValueError(f"Unknown KDF method: {method}")
+        
+        results.append(result)
+    
+    # Log warning if iterations below threshold (for PBKDF2)
+    if method == 'pbkdf2' and iterations < PasswordHasher.NIST_RECOMMENDED_ITERATIONS:
+        logger.warning(
+            f"PBKDF2 iterations ({iterations}) below NIST 2023 recommended "
+            f"({PasswordHasher.NIST_RECOMMENDED_ITERATIONS})"
+        )
+    
+    return {
+        'method': method,
+        'iterations': iterations if method == 'pbkdf2' else None,
+        'count': len(results),
+        'results': results
+    }
 
 
 class FormValidator:
     """Backend class for form validation and sanitization"""
     
     EMAIL_PATTERN = re.compile(r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$')
+    USERNAME_PATTERN = re.compile(r'^[a-zA-Z0-9_-]{3,20}$')
     SCRIPT_PATTERN = re.compile(r'<script[^>]*>.*?</script>', re.IGNORECASE | re.DOTALL)
     HTML_TAG_PATTERN = re.compile(r'<[^>]+>')
     
     DANGEROUS_ATTRS = ['onload', 'onclick', 'onmouseover', 'onerror', 'onchange']
     AGE_LIMITS = {'min': 18, 'max': 120}
+    USERNAME_LIMITS = {'min': 3, 'max': 20}
+    
+    @classmethod
+    def validate_username(cls, username: str) -> Tuple[bool, str]:
+        """Validate username format"""
+        if not username:
+            return False, "Username is required"
+        
+        username = username.strip()
+        
+        # Check length
+        if len(username) < cls.USERNAME_LIMITS['min']:
+            return False, f"Username must be at least {cls.USERNAME_LIMITS['min']} characters"
+        
+        if len(username) > cls.USERNAME_LIMITS['max']:
+            return False, f"Username must not exceed {cls.USERNAME_LIMITS['max']} characters"
+        
+        # Check for spaces
+        if ' ' in username:
+            return False, "Username cannot contain spaces"
+        
+        # Check if starts with number only
+        if username[0].isdigit() and username.isdigit():
+            return False, "Username cannot be only numbers"
+        
+        # Check allowed characters
+        if not cls.USERNAME_PATTERN.match(username):
+            return False, "Username can only contain letters, numbers, underscores, and hyphens"
+        
+        # Check for consecutive special characters
+        if '--' in username or '__' in username or '-_' in username or '_-' in username:
+            return False, "Username cannot have consecutive special characters"
+        
+        return True, ""
     
     @classmethod
     def validate_email(cls, email: str) -> Tuple[bool, str]:
@@ -321,21 +548,23 @@ class FormValidator:
         }
     
     @classmethod
-    def validate_form(cls, name: str, email: str, age: str, message: str) -> Dict[str, Any]:
+    def validate_form(cls, username: str, email: str, age: str, message: str) -> Dict[str, Any]:
         """Comprehensive form validation"""
         errors = []
         warnings = []
         sanitized_data = {}
         
-        # Validate name
-        if not name.strip():
-            errors.append("Name is required")
+        # Validate username
+        username_valid, username_error = cls.validate_username(username)
+        if not username_valid:
+            errors.append(username_error)
         else:
-            name_result = cls.sanitize_input(name)
-            sanitized_data['name'] = name_result['sanitized']
-            if name_result['was_modified']:
+            # Sanitize username after validation
+            username_result = cls.sanitize_input(username)
+            sanitized_data['username'] = username_result['sanitized']
+            if username_result['was_modified']:
                 warnings.append(
-                    f"Name field sanitized - removed: {', '.join(name_result['removed_elements'])}"
+                    f"Username field sanitized - removed: {', '.join(username_result['removed_elements'])}"
                 )
         
         # Validate email

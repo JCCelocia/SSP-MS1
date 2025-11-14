@@ -1,6 +1,8 @@
 import sys
 import os
 from pathlib import Path
+import tkinter as tk
+from tkinter import messagebox
 
 # Add current directory to Python path
 current_dir = Path(__file__).parent
@@ -9,15 +11,14 @@ sys.path.insert(0, str(current_dir))
 try:
     import customtkinter as ctk
     import pyperclip
-    import tkinter as tk
-    from tkinter import messagebox
     
     from backend import (
         PasswordStrengthAnalyzer,
         PasswordGenerator, 
         PasswordHasher,
         FormValidator,
-        SecurityLogger
+        SecurityLogger,
+        get_available_kdf_methods
     )
     
     from frontend import WebSecurityTool
@@ -44,6 +45,45 @@ except ImportError as e:
     sys.exit(1)
 
 
+def check_optional_dependencies():
+    """Check for optional dependencies and show info"""
+    optional = []
+    missing_optional = []
+    
+    # Check Argon2
+    try:
+        import argon2
+        optional.append("✓ argon2-cffi (Argon2 hashing available)")
+    except ImportError:
+        missing_optional.append("• argon2-cffi (for Argon2 password hashing)")
+    
+    # Check bcrypt
+    try:
+        import bcrypt
+        optional.append("✓ bcrypt (bcrypt hashing available)")
+    except ImportError:
+        missing_optional.append("• bcrypt (for bcrypt password hashing)")
+    
+    if optional or missing_optional:
+        print("\n" + "=" * 60)
+        print("OPTIONAL DEPENDENCIES STATUS")
+        print("=" * 60)
+        
+        if optional:
+            print("\nInstalled:")
+            for item in optional:
+                print(f"  {item}")
+        
+        if missing_optional:
+            print("\nOptional (install for additional features):")
+            for item in missing_optional:
+                print(f"  {item}")
+            print("\nInstall with:")
+            print("  pip install argon2-cffi bcrypt")
+        
+        print("=" * 60 + "\n")
+
+
 def check_system_requirements():
     """Check if system requirements are met"""
     if sys.version_info < (3, 8):
@@ -56,6 +96,31 @@ def check_system_requirements():
         return True, []
     except Exception as e:
         return False, [f"Cannot initialize GUI: {e}"]
+
+
+def show_startup_info():
+    """Show startup information"""
+    print("\n" + "=" * 60)
+    print("WEB SECURITY TOOL SUITE v2.0")
+    print("=" * 60)
+    print("Enhanced Features:")
+    print("  • Password Strength Analyzer")
+    print("  • Password Generator (1-50 passwords)")
+    print("  • Multi-KDF Support (PBKDF2, Argon2, bcrypt)")
+    print("  • Configurable PBKDF2 iterations (default: 310,000)")
+    print("  • Iteration warnings for NIST 2023 compliance")
+    print("  • Export to CSV and JSON")
+    print("  • Form Validation & XSS Sanitization")
+    print("\nDefault KDF: PBKDF2-HMAC-SHA256")
+    print("Default Iterations: 310,000 (NIST 2023 guidance)")
+    
+    # Show available KDF methods
+    methods = get_available_kdf_methods()
+    print("\nAvailable KDF Methods:")
+    for method, description in methods.items():
+        print(f"  • {method}: {description}")
+    
+    print("=" * 60 + "\n")
 
 
 def main():
@@ -76,11 +141,18 @@ def main():
         
         sys.exit(1)
     
+    # Check optional dependencies (informational only)
+    check_optional_dependencies()
+    
+    # Show startup info
+    show_startup_info()
+    
     try:
         app = WebSecurityTool()
         app.run()
         
     except KeyboardInterrupt:
+        print("\nApplication interrupted by user")
         sys.exit(0)
         
     except Exception as e:
@@ -132,7 +204,7 @@ class SecurityToolUtils:
         
         for form_data in forms_data:
             result = validator.validate_form(
-                form_data.get('name', ''),
+                form_data.get('username', ''),
                 form_data.get('email', ''),
                 form_data.get('age', ''),
                 form_data.get('message', '')
